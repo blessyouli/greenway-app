@@ -1,0 +1,16 @@
+{
+  "name": "greenway-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "臻慧徒步 Capacitor 原生壳（后台定位）",
+  "scripts": {
+    "sync": "cap sync android"
+  },
+  "dependencies": {
+    "@capacitor-community/background-geolocation": "^1.3.2",
+    "@capacitor/android": "^6.2.4",
+    "@capacitor/cli": "^6.2.4",
+    "@capacitor/core": "^6.2.4",
+    "@capacitor/geolocation": "^6.1.1"
+  }
+}

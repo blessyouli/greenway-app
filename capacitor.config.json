@@ -1,0 +1,12 @@
+{
+  "appId": "cn.blessyou.greenway",
+  "appName": "臻慧徒步",
+  "webDir": "www",
+  "android": { "allowMixedContent": false },
+  "plugins": {
+    "BackgroundGeolocation": {
+      "foregroundNotificationTitle": "臻慧徒步",
+      "foregroundNotificationContent": "正在记录你的运动轨迹…"
+    }
+  }
+}
