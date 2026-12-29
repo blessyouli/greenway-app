@@ -19,6 +19,34 @@ const uid = () => 'r'+Date.now().toString(36)+Math.random().toString(36).slice(2
 function paceStr(distanceM, sec){ if(distanceM<50) return '--'; const spk=sec/(distanceM/1000); const m=Math.floor(spk/60), s=Math.round(spk%60); return m+"'"+String(s).padStart(2,'0')+'"'; }
 function speak(text){ if(!('speechSynthesis' in window)) return; try{ const u=new SpeechSynthesisUtterance(text); u.lang='zh-CN'; u.rate=1; speechSynthesis.cancel(); speechSynthesis.speak(u); }catch(e){} }
 function toast(msg){ const t=$('#toast'); t.textContent=msg; t.hidden=false; clearTimeout(t._t); t._t=setTimeout(()=>t.hidden=true,2200); }
+// ---------- 原生(Capacitor)能力 ----------
+function isNative(){ return !!window.Capacitor; }
+function capPlugin(name){ try{ return window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins[name]; }catch(e){ return null; } }
+function blobToBase64(blob){ return new Promise((res,rej)=>{ const r=new FileReader(); r.onloadend=()=>{ const d=String(r.result||''); res(d.indexOf(',')>=0?d.split(',')[1]:d); }; r.onerror=rej; r.readAsDataURL(blob); }); }
+// 保存或分享：原生用 Filesystem+Share，网页用下载链接
+async function saveOrShare(blob, filename){
+  const FS=capPlugin('Filesystem'), SH=capPlugin('Share');
+  if(FS && SH){
+    try{
+      const b64=await blobToBase64(blob);
+      const dir=(FS.Directory&&FS.Directory.Documents)||'DOCUMENTS';
+      const w=await FS.writeFile({ path:filename, data:b64, directory:dir });
+      const uri=w&&w.uri;
+      if(uri){ await SH.share({ title:'臻慧徒步', url:uri, dialogTitle:'保存或分享' }); toast('已生成，可在弹窗里保存/分享'); return true; }
+      toast('已保存到手机文件目录'); return true;
+    }catch(e){ toast('保存失败：'+(e.message||e)); return false; }
+  }
+  downloadBlob(blob, filename); return true;
+}
+// 自建确认框（Capacitor 禁用原生 confirm）
+let _cfCb=null;
+function askConfirm(msg, onYes, title){ $('#cfTitle').textContent=title||'请确认'; $('#cfMsg').textContent=msg; _cfCb=onYes; $('#modalConfirm').hidden=false; }
+$('#btnCfYes').addEventListener('click',()=>{ $('#modalConfirm').hidden=true; if(_cfCb){ const f=_cfCb; _cfCb=null; f(); } });
+$('#btnCfNo').addEventListener('click',()=>{ $('#modalConfirm').hidden=true; _cfCb=null; });
+function downscaleDataUrl(dataUrl, maxSide, quality){
+  return new Promise((res,rej)=>{ const img=new Image(); img.onload=()=>{ let w=img.width,h=img.height; const s=Math.min(1,maxSide/Math.max(w,h)); w=Math.round(w*s); h=Math.round(h*s);
+    const cv=document.createElement('canvas'); cv.width=w; cv.height=h; cv.getContext('2d').drawImage(img,0,0,w,h); res(cv.toDataURL('image/jpeg',quality)); }; img.onerror=rej; img.src=dataUrl; });
+}
 
 // 运动类型：图标/名称/MET 粗略耗能系数
 const TYPE = { hike:{icon:'🚶',label:'徒步',met:6.0}, bike:{icon:'🚴',label:'骑行',met:8.0}, run:{icon:'🏃',label:'跑步',met:9.8} };
@@ -43,7 +71,7 @@ function idbGet(store,key){ return new Promise((res,rej)=>{ const r=tx(store,'re
 function idbDel(store,key){ return new Promise((res,rej)=>{ const r=tx(store,'readwrite').delete(key); r.onsuccess=()=>res(); r.onerror=()=>rej(r.error); }); }
 
 // ---------- 设置 ----------
-let settings={ name:'', weight:60, sync:true, basemap:'street', voiceOn:false, voiceKm:1, fitRemind:false };
+let settings={ name:'', weight:60, sync:true, basemap:'street', voiceOn:false, voicePace:true, voiceKm:1, fitRemind:false };
 async function loadSettings(){ const v=await idbGet(DB.kv,'settings'); if(v) settings=Object.assign(settings,v); }
 async function saveSettings(){ await idbPut(DB.kv,settings,'settings'); }
 
@@ -122,7 +150,7 @@ function startRecording(type){
   rec={ type, mode:recMode, points:[], markers:[], startedAt:now(), pausedAccum:0, pausedAt:0,
         distanceM:0, ascentM:0, descentM:0, lastAlt:null, lastPos:null, nextKm:1000, nextVoice:Math.max(0.1,(settings.voiceKm||1))*1000, watchId:null };
   $('#ctrlIdle').hidden=true; $('#ctrlActive').hidden=false;
-  $('#sDist').textContent='0.00'; $('#sTime').textContent='00:00'; $('#sAlt').textContent='--'; $('#sCal').textContent='0';
+  $('#sDist').textContent='0.00'; $('#sPace').textContent='--'; $('#sTime').textContent='00:00'; $('#sAlt').textContent='--'; $('#sCal').textContent='0';
   if(liveLine){ try{ liveLine.setLatLngs([]); }catch(e){} } $('#markersMini').innerHTML='';
   startGeo();
   tick(); saveRec(); requestWakeLock();
@@ -171,7 +199,10 @@ function handleCoords(c){
   if(settings.voiceOn){
     while(rec.distanceM>=rec.nextVoice){
       const km=(rec.nextVoice/1000).toFixed(rec.nextVoice%1000?1:0);
-      speak('已行进'+km+'公里，配速'+paceStr(rec.distanceM,elapsedSec())+'每公里，用时'+fmtTime(elapsedSec()));
+      let msg='已行进'+km+'公里';
+      if(settings.voicePace) msg+='，配速'+paceStr(rec.distanceM,elapsedSec())+'每公里';
+      msg+='，用时'+fmtTime(elapsedSec());
+      speak(msg);
       rec.nextVoice+=Math.max(0.1,(settings.voiceKm||1))*1000;
     }
   }
@@ -182,6 +213,7 @@ function handleCoords(c){
 }
 function updateLiveUI(alt){
   $('#sDist').textContent=fmtDist(rec.distanceM);
+  $('#sPace').textContent = paceStr(rec.distanceM, elapsedSec());
   $('#sAlt').textContent = alt!=null? Math.round(alt) : '--';
   $('#sCal').textContent = calories(rec.type, settings.weight||60, elapsedSec()/3600);
   $('#gpsStatus').textContent='GPS 定位中 · 精度 '+Math.round(p_acc||0)+'m'; $('#gpsStatus').className='gps-status ok';
@@ -241,8 +273,22 @@ function renderMarkersMini(){
 }
 
 // ---------- 拍照 ----------
-$('#btnMark').addEventListener('click',()=>{ if(addMarker({})) toast('已添加标志点'); });
-$('#btnPhoto').addEventListener('click',()=>$('#filePhoto').click());
+$('#btnMark').addEventListener('click',()=>{ if(!rec||!rec.lastPos){ toast('尚未取得定位'); return; } $('#markName').value=''; $('#markInfo').textContent='当前位置：累计 '+fmtDist(rec.distanceM)+' km'+(rec.lastAlt!=null?' · 海拔 '+Math.round(rec.lastAlt)+' m':''); $('#modalMark').hidden=false; });
+$('#btnMarkCancel').addEventListener('click',()=>{ $('#modalMark').hidden=true; });
+$('#btnMarkOk').addEventListener('click',()=>{ const note=$('#markName').value.trim(); $('#modalMark').hidden=true; if(addMarker({note})) toast('已添加标志点'); });
+$('#btnPhoto').addEventListener('click',async()=>{
+  if(!rec||!rec.lastPos){ toast('尚未取得定位'); return; }
+  const Cam=capPlugin('Camera');
+  if(Cam){
+    try{
+      const res=await Cam.getPhoto({ quality:72, allowEditing:false, resultType:'dataUrl', source:'PROMPT' });
+      const dataUrl=res.dataUrl||res.webPath;
+      if(dataUrl){ const small=await downscaleDataUrl(dataUrl,1024,0.72); const m=addMarker({photo:small}); if(m) toast('已拍照标记'); }
+    }catch(e){ /* 用户取消 */ }
+  } else {
+    $('#filePhoto').click();
+  }
+});
 $('#filePhoto').addEventListener('change',async e=>{
   const f=e.target.files[0]; if(!f) return;
   try{ const dataUrl=await downscale(f,1024,0.72); const m=addMarker({photo:dataUrl}); if(m) toast('已拍照标记'); }
@@ -263,12 +309,23 @@ function downscale(file,maxSide,quality){
 
 // ---------- 保存弹层 ----------
 let pendingRoute=null;
+async function reverseGeocode(lat,lng){
+  try{
+    const url='https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat='+lat+'&lon='+lng+'&zoom=13&accept-language=zh-CN';
+    const r=await fetch(url,{headers:{'Accept':'application/json'}}); if(!r.ok) return '';
+    const j=await r.json(); const a=j.address||{};
+    return a.city||a.town||a.village||a.county||a.district||a.suburb||a.state||'';
+  }catch(e){ return ''; }
+}
 function openSaveModal(route){
   pendingRoute=route;
-  $('#saveName').value = tLabel(route.type)+' '+new Date(route.createdAt).toLocaleDateString('zh-CN');
+  const d=new Date(route.createdAt); const ds=d.getFullYear()+'-'+pad2(d.getMonth()+1)+'-'+pad2(d.getDate());
+  const nameEl=$('#saveName'); nameEl.value=ds; nameEl._edited=false; nameEl.oninput=()=>{ nameEl._edited=true; };
   $('#saveSummary').innerHTML =
-    `类型：${tIcon(route.type)} ${tLabel(route.type)}<br>距离：${fmtDist(route.distanceM)} km · 时长：${fmtTime(route.durationSec)}<br>爬升：${route.ascentM} m · 耗能：约 ${route.calories} 千卡<br>标志点：${route.markers.length} 个`;
+    `类型：${tIcon(route.type)} ${tLabel(route.type)} · ${route.mode==='fitness'?'💪 健身':'🧭 新路线'}<br>距离：${fmtDist(route.distanceM)} km · 时长：${fmtTime(route.durationSec)}<br>爬升：${route.ascentM} m · 耗能：约 ${route.calories} 千卡<br>标志点：${route.markers.length} 个`;
   $('#modalSave').hidden=false;
+  const p=(route.points&&route.points[0])||null;
+  if(p){ reverseGeocode(p[0],p[1]).then(place=>{ route.place=place; if(place && !nameEl._edited) nameEl.value=place+'-'+ds; }); }
 }
 $('#btnSaveCancel').addEventListener('click',()=>{ $('#modalSave').hidden=true; pendingRoute=null; liveLine.setLatLngs([]); });
 $('#btnSaveOk').addEventListener('click',async()=>{
@@ -283,14 +340,16 @@ $('#btnSaveOk').addEventListener('click',async()=>{
 });
 
 // ---------- 线路库 ----------
-let libSource='local';
+let libSource='local', libMode='';
 $$('.chip[data-src]').forEach(c=>c.addEventListener('click',()=>{ $$('.chip[data-src]').forEach(x=>x.classList.remove('active')); c.classList.add('active'); libSource=c.dataset.src; loadLibrary(libSource); }));
+$$('.chip.mode').forEach(c=>c.addEventListener('click',()=>{ $$('.chip.mode').forEach(x=>x.classList.remove('active')); c.classList.add('active'); libMode=c.dataset.mode; loadLibrary(libSource); }));
 async function loadLibrary(src){
   const box=$('#libList'); box.innerHTML='<div class="empty">加载中…</div>';
   let list=[];
   if(src==='local'){ list=(await idbGetAll(DB.routes)).sort((a,b)=>b.createdAt-a.createdAt); }
   else { const s=await serverList(); if(s===null){ box.innerHTML='<div class="empty">无法连接网站线路库。<br>请确认已上传 api.php 且 data 目录可写。</div>'; return;} list=s; }
-  if(!list.length){ box.innerHTML='<div class="empty">'+(src==='local'?'还没有记录，去「记录」页开始一次徒步吧。':'网站上还没有已分享的线路。')+'</div>'; return; }
+  if(libMode){ list=list.filter(r=>(r.mode||'route')===libMode); }
+  if(!list.length){ box.innerHTML='<div class="empty">'+(src==='local'?'还没有记录，去「记录」页开始一次吧。':'网站上还没有你可见的线路。')+'</div>'; return; }
   box.innerHTML=list.map(r=>routeCard(r,src)).join('');
   $$('.route-card').forEach(el=>el.addEventListener('click',()=>openDetail(el.dataset.id,src)));
 }
@@ -341,15 +400,13 @@ async function openDetail(id,src){
 }
 $('#btnBackDetail').addEventListener('click',()=>{ switchView('library'); loadLibrary(libSource); });
 $('#btnSync').addEventListener('click',async()=>{ if(!currentDetail)return; const r=await serverSave(currentDetail); if(r&&r.ok){currentDetail.synced=true;await idbPut(DB.routes,currentDetail);toast('已同步到网站');} else toast('同步失败，检查服务器'); });
-$('#btnDelete').addEventListener('click',async()=>{ if(!currentDetail)return; if(!confirm('删除本机这条记录？'))return; await idbDel(DB.routes,currentDetail.id); toast('已删除'); switchView('library'); loadLibrary('local'); });
+$('#btnDelete').addEventListener('click',()=>{ if(!currentDetail)return; askConfirm('删除本机这条记录？', async()=>{ await idbDel(DB.routes,currentDetail.id); toast('已删除'); switchView('library'); loadLibrary('local'); }); });
 
 // 分享/导出
-$('#btnShare').addEventListener('click',()=>{
+$('#btnShare').addEventListener('click',async()=>{
   if(!currentDetail)return;
   const blob=new Blob([JSON.stringify(currentDetail)],{type:'application/json'});
-  const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
-  a.download=(currentDetail.name||'route').replace(/[\\/:*?"<>|]/g,'')+'.json'; a.click();
-  toast('已导出文件，可通过微信/钉钉发给伙伴');
+  await saveOrShare(blob,(currentDetail.name||'route').replace(/[\\\/:*?"<>|]/g,'')+'.json');
 });
 $('#btnImport').addEventListener('click',()=>$('#fileImport').click());
 $('#fileImport').addEventListener('change',async e=>{
@@ -368,7 +425,7 @@ function switchView(v){
   $$('.tab').forEach(t=>t.classList.toggle('active',t.dataset.view===v||(v==='detail'&&t.dataset.view==='library')));
   if(v==='record'){ setTimeout(()=>map&&map.invalidateSize(),80); }
 }
-$$('.tab').forEach(t=>t.addEventListener('click',()=>{ const v=t.dataset.view; switchView(v); if(v==='library')loadLibrary(libSource); if(v==='stats')renderStats(); if(v==='report')renderReport(); }));
+$$('.tab').forEach(t=>t.addEventListener('click',(e)=>{ if(!t.dataset.view) return; e.preventDefault(); const v=t.dataset.view; switchView(v); if(v==='library')loadLibrary(libSource); if(v==='stats')renderStats(); if(v==='report')renderReport(); }));
 
 // ---------- 活动统计（周/月/年） ----------
 function fmtDurShort(sec){ sec=Math.round(sec||0); const h=Math.floor(sec/3600),m=Math.floor(sec%3600/60); return h?(h+'h'+m+'m'):(m+'m'); }
@@ -415,8 +472,7 @@ function fillProfile(){
   $('#setName').value=me.nickname||''; $('#setPhone').value=me.phone||''; $('#setGender').value=me.gender||'';
   $('#setBirthday').value=me.birthday||''; $('#setHeight').value=me.height||''; $('#setWeight').value=me.weight||'';
   $('#setIdcard').value=me.idcard||''; $('#setPass').value=''; $('#setSync').checked=!!settings.sync;
-  $('#setSecq').value=''; $('#setSeca').value=''; $('#setFitRemind').checked=!!settings.fitRemind;
-  $('#setVoiceOn').checked=!!settings.voiceOn; $('#setVoiceKm').value=settings.voiceKm||1; $('#profileHint').textContent='';
+  $('#setSecq').value=''; $('#setSeca').value=''; $('#setFitRemind').checked=!!settings.fitRemind; $('#profileHint').textContent='';
 }
 $('#btnSettings').addEventListener('click',fillProfile);
 $('#btnSettings').addEventListener('click',()=>{ $('#modalSettings').hidden=false; });
@@ -473,11 +529,116 @@ $('#btnSaveSettings').addEventListener('click',async()=>{
   const np=$('#setPass').value; if(np) data.password=np;
   const sq=$('#setSecq').value.trim(), sa=$('#setSeca').value.trim();
   if(sq || sa){ data.secq=sq; data.seca=sa; }
-  settings.sync=$('#setSync').checked; settings.voiceOn=$('#setVoiceOn').checked; settings.voiceKm=parseFloat($('#setVoiceKm').value)||1; settings.fitRemind=$('#setFitRemind').checked;
+  settings.sync=$('#setSync').checked; settings.fitRemind=$('#setFitRemind').checked;
   saveSettings().catch(()=>{});
   const r=await apiPost('update',data);
-  if(r.ok){ me=r.user; saveSession(); applyMe(); $('#setPass').value=''; $('#modalSettings').hidden=true; toast('资料已更新'); }
+  if(r.ok){ me=r.user; saveSession(); applyMe(); $('#setPass').value='';
+    const ln=$('#setLogoName').value.trim();
+    if(ln){ const d=sealFromName(ln); if(d){ try{ await idbPut(DB.kv,d,'customLogo'); applyLogo(d); toast('印章标志已生成'); }catch(e){} } }
+    $('#modalSettings').hidden=true; toast('资料已更新'); }
   else { $('#profileHint').textContent=r.error||'保存失败'; if(r.field==='nickname') $('#setName').focus(); }
+});
+
+// ---------- 换肤：自定义 APP 标志 ----------
+function sealFromName(name,size){
+  size=size||256;
+  const ch=(name||'').trim().slice(-1);
+  if(!ch) return null;
+  const c=document.createElement('canvas'); c.width=c.height=size;
+  const x=c.getContext('2d');
+  rr(x,8,8,size-16,size-16,28); x.fillStyle='#c0392b'; x.fill();
+  x.fillStyle='#fff'; x.font='bold '+Math.round(size*0.56)+'px serif';
+  x.textAlign='center'; x.textBaseline='middle';
+  x.fillText(ch, size/2, size/2+size*0.02);
+  return c.toDataURL('image/png');
+}
+function applyLogo(src){ if(!src) return; try{ $('#brandLogo').src=src; }catch(e){} try{ LOGO.src=src; }catch(e){} }
+async function loadCustomLogo(){ try{ const d=await idbGet(DB.kv,'customLogo'); if(d) applyLogo(d); }catch(e){} }
+$('#setLogoImg').addEventListener('change',async e=>{ const f=e.target.files[0]; if(!f)return;
+  try{ const d=await downscale(f,512,0.85); await idbPut(DB.kv,d,'customLogo'); applyLogo(d); toast('标志已更新'); }
+  catch(err){ toast('图片处理失败'); }
+  e.target.value=''; });
+$('#btnResetLogo').addEventListener('click',async()=>{ await idbPut(DB.kv,'','customLogo'); applyLogo('icons/logo.jpg'); toast('已恢复默认印章标志'); });
+
+// ---------- 记录页语音开关 ----------
+function initVoiceBar(){
+  const on=$('#rvOn'), pace=$('#rvPace'), km=$('#rvKm');
+  if(on){ on.checked=!!settings.voiceOn; pace.checked=!!settings.voicePace; km.value=settings.voiceKm||1;
+    on.addEventListener('change',()=>{ settings.voiceOn=on.checked; saveSettings().catch(()=>{}); toast(on.checked?'语音提醒已开':'语音提醒已关'); });
+    pace.addEventListener('change',()=>{ settings.voicePace=pace.checked; saveSettings().catch(()=>{}); });
+    km.addEventListener('change',()=>{ settings.voiceKm=parseFloat(km.value)||1; saveSettings().catch(()=>{}); });
+  }
+}
+
+// ---------- 两次记录对比分析 ----------
+function paceOf(r){ const d=r.distanceM||0, t=r.durationSec||0; if(d<50||t<=0) return null; return t/(d/1000); } // 秒/公里
+function fmtPace(sec){ if(sec==null) return '--'; const m=Math.floor(sec/60), s=Math.round(sec%60); return m+"'"+String(s).padStart(2,'0')+'"'; }
+function speedKmh(r){ const d=r.distanceM||0, t=r.durationSec||0; if(d<=0||t<=0) return 0; return (d/1000)/(t/3600); }
+async function resolveRoute(val){ const i=val.indexOf(':'); const src=val.slice(0,i), id=val.slice(i+1);
+  if(src==='S') return await serverGet(id); return await idbGet(DB.routes,id); }
+async function populateCompare(){
+  const local=(await idbGetAll(DB.routes)).sort((a,b)=>b.createdAt-a.createdAt);
+  let server=[]; const s=await serverList(); if(Array.isArray(s)) server=s;
+  const opt=(r,src)=>`<option value="${src}:${r.id}">${src==='S'?'🌐':'📱'} ${tIcon(r.type)} ${(r.name||'未命名').slice(0,14)} · ${fmtDist(r.distanceM||0)}km · ${new Date(r.createdAt).toLocaleDateString('zh-CN')}</option>`;
+  const A=$('#cmpA'), B=$('#cmpB'); if(!A) return;
+  const opts='<option value="">选择记录…</option>'+local.map(r=>opt(r,'L')).join('')+(server.length?'<optgroup label="网站线路">'+server.map(r=>opt(r,'S')).join('')+'</optgroup>':'');
+  A.innerHTML=opts; B.innerHTML=opts;
+  if(local[1]) A.value='L:'+local[1].id; if(local[0]) B.value='L:'+local[0].id;
+}
+function cmpRow(label, va, vb, better){ // better: 'low'|'high'|'none'
+  let diff='—', cls='';
+  if(va!=null && vb!=null){ const d=va-vb;
+    if(better==='low') cls = d<0?'down':(d>0?'up':'');
+    else if(better==='high') cls = d>0?'down':(d<0?'up':'');
+  }
+  return `<tr><td>${label}</td><td>${va}</td><td>${vb}</td><td class="${cls}">${diff}</td></tr>`;
+}
+async function renderCompare(){
+  const aid=$('#cmpA').value, bid=$('#cmpB').value, box=$('#cmpResult');
+  if(!aid||!bid){ box.innerHTML='<div class="empty">请选择两条记录</div>'; return; }
+  const A=await resolveRoute(aid), B=await resolveRoute(bid);
+  if(!A||!B){ box.innerHTML='<div class="empty">记录加载失败</div>'; return; }
+  if((A.distanceM||0)<50 || (B.distanceM||0)<50){ box.innerHTML='<div class="empty">所选记录里程过短，无法对比配速</div>'; return; }
+  const pA=paceOf(A), pB=paceOf(B), sA=speedKmh(A), sB=speedKmh(B);
+  const dA=(A.distanceM||0)/1000, dB=(B.distanceM||0)/1000;
+  const tA=A.durationSec||0, tB=B.durationSec||0;
+  const cA=A.calories||0, cB=B.calories||0;
+  const paceDiffPct = pB? ((pB-pA)/pB*100) : 0; // 正=更快
+  const spdDiff = sA-sB;
+  const distDiff = dA-dB;
+  const durDiff = tA-tB;
+  const calDiff = cA-cB;
+  function row(label,va,vb,diff,note){ return `<tr><td>${label}</td><td>${va}</td><td>${vb}</td><td>${diff}</td></tr>`; }
+  const d=(x)=>{ const s=x>0?'+':''; return s+x; };
+  let html='<table style="width:100%;border-collapse:collapse;font-size:14px;margin-top:10px">'
+    +'<tr style="color:var(--muted)"><th style="text-align:left;padding:6px 4px">指标</th><th>A</th><th>B</th><th>A−B</th></tr>'
+    +row('配速(min/km)', fmtPace(pA), fmtPace(pB), (pB&&pA)?(pA<pB?'快 '+Math.abs(Math.round(pA-pB))+' 秒':'慢 '+Math.round(pA-pB)+' 秒'):'—')
+    +row('时速(km/h)', sA.toFixed(1), sB.toFixed(1), d(spdDiff.toFixed(1)))
+    +row('总里程(km)', dA.toFixed(2), dB.toFixed(2), d(distDiff.toFixed(2)))
+    +row('总用时', fmtTime(tA), fmtTime(tB), (durDiff>=0?'+':'−')+fmtTime(Math.abs(durDiff)))
+    +row('总耗能(千卡)', cA, cB, d(calDiff))
+    +'</table>';
+  // 分析文字
+  const lines=[];
+  lines.push(paceDiffPct>0.5?('配速较 B 提升约 '+paceDiffPct.toFixed(1)+'%（'+fmtPace(pA)+'/km vs '+fmtPace(pB)+'/km），速度能力增强。')
+    :paceDiffPct<-0.5?('配速较 B 慢了约 '+Math.abs(paceDiffPct).toFixed(1)+'%，可能受距离更长/地形/状态影响。')
+    :'两次配速基本持平。');
+  lines.push('时速 '+sA.toFixed(1)+' vs '+sB.toFixed(1)+' km/h，相差 '+Math.abs(spdDiff).toFixed(1)+' km/h。');
+  lines.push(distDiff>0?('A 比 B 多走/跑 '+distDiff.toFixed(2)+' km，训练量更大。'):distDiff<0?('A 比 B 少 '+(Math.abs(distDiff)).toFixed(2)+' km。'):'两次里程相当。');
+  lines.push('用时 A '+fmtTime(tA)+'、B '+fmtTime(tB)+'；耗能 A '+cA+'、B '+cB+' 千卡。');
+  // 综合
+  let score=0; if(paceDiffPct>0)score++; if(spdDiff>0)score++; if(distDiff>0)score++; if(cA>cB)score++;
+  lines.push(score>=3?'综合来看 A 的强度/效率更高。':score<=1?'综合来看 B 的强度/效率更高。':'两者各有侧重，整体接近。');
+  html+='<div class="summary-text" style="margin-top:12px"><b>分析结论：</b><br>'+lines.map(x=>'· '+x).join('<br>')+'</div>';
+  html+='<div class="muted" style="margin-top:8px">A：'+tIcon(A.type)+' '+(A.name||'未命名')+'（'+new Date(A.createdAt).toLocaleDateString('zh-CN')+'）<br>B：'+tIcon(B.type)+' '+(B.name||'未命名')+'（'+new Date(B.createdAt).toLocaleDateString('zh-CN')+'）</div>';
+  box.innerHTML='<div class="report-card" style="margin-top:0"><h4>对比分析报告</h4>'+html+'</div>';
+}
+$('#btnCompare') && $('#btnCompare').addEventListener('click',renderCompare);
+$('#btnCmpShare') && $('#btnCmpShare').addEventListener('click',async()=>{
+  const box=$('#cmpResult'); if(!box || !box.textContent.trim()){ toast('请先生成分析报告'); return; }
+  const txt='【臻慧徒步 · 健身对比分析】\n'+box.innerText;
+  if(navigator.share){ try{ await navigator.share({ title:'健身对比分析', text:txt }); return; }catch(e){} }
+  try{ await navigator.clipboard.writeText(txt); toast('报告已复制到剪贴板'); }catch(e){ toast('请长按报告文字复制'); }
 });
 
 // ---------- 控制按钮 ----------
@@ -531,7 +692,7 @@ const TILE=256;
 function lngX(lng){ return (lng+180)/360; }
 function latY(lat){ const s=Math.sin(lat*Math.PI/180); return 0.5 - Math.log((1+s)/(1-s))/(4*Math.PI); }
 function loadImg(url){ return new Promise((res,rej)=>{ const im=new Image(); im.crossOrigin='anonymous'; im.onload=()=>res(im); im.onerror=rej; im.src=url; }); }
-function routeBox(hasImg){ const W=720,H=1280; let top=244; if(hasImg) top+=440+24; const h=hasImg?420:(H-top-360); return {x:40,y:top,w:W-80,h:h}; }
+function routeBox(hasImg){ const W=720,H=1280; let top=244; if(hasImg) top+=380+24; const h=hasImg?380:(H-top-360); return {x:40,y:top,w:W-80,h:h}; }
 let mapCanvas=null, mapInfo=null;
 async function buildMap(route){
   mapCanvas=null; mapInfo=null;
@@ -586,8 +747,8 @@ function drawPoster(canvas,route,img,progress){
   ctx.fillText(ds+(route.owner?'  ·  '+route.owner:''),132,118);
   ctx.fillStyle='#2c2c2c'; ctx.font='bold 34px sans-serif'; ctx.fillText((route.name||'未命名线路').slice(0,16),40,212);
   let top=244;
-  if(img){ drawCover(ctx,img,40,top,W-80,440,20); top+=440+24; }
-  const routeH = img?420:(H-top-360);
+  if(img){ drawCover(ctx,img,40,top,W-80,380,20); top+=380+24; }
+  const routeH = img?380:(H-top-360);
   const rbox={x:40,y:top,w:W-80,h:routeH};
   if(mapCanvas && mapInfo && mapInfo.box.w===rbox.w && mapInfo.box.h===rbox.h && mapInfo.box.y===rbox.y){
     ctx.save(); rr(ctx,rbox.x,rbox.y,rbox.w,rbox.h,18); ctx.clip();
@@ -627,7 +788,7 @@ $('#fileSharePhoto').addEventListener('change',async e=>{
 });
 $('#btnSaveImg').addEventListener('click',()=>{
   if(!currentShare)return;
-  $('#poster').toBlob(b=>{ if(!b){toast('导出失败');return;} downloadBlob(b,(currentShare.name||'足迹图')+'.png'); toast('已保存足迹图'); },'image/png');
+  $('#poster').toBlob(async b=>{ if(!b){toast('导出失败');return;} await saveOrShare(b,(currentShare.name||'足迹图')+'.png'); },'image/png');
 });
 $('#btnMakeVideo').addEventListener('click',async()=>{
   if(!currentShare)return;
@@ -662,7 +823,7 @@ $('#btnMakeVideo').addEventListener('click',async()=>{
 });
 let lastVideo=null;
 $('#btnVideoClose').addEventListener('click',()=>{ const v=$('#videoPlayer'); try{v.pause(); v.removeAttribute('src'); v.load();}catch(e){} if(lastVideo&&lastVideo.url){ try{URL.revokeObjectURL(lastVideo.url);}catch(e){} lastVideo.url=null; } $('#modalVideo').hidden=true; });
-$('#btnVideoSave').addEventListener('click',()=>{ if(lastVideo) downloadBlob(lastVideo.blob,((currentShare&&currentShare.name)||'足迹')+'.'+lastVideo.ext); });
+$('#btnVideoSave').addEventListener('click',async()=>{ if(lastVideo) await saveOrShare(lastVideo.blob,((currentShare&&currentShare.name)||'足迹')+'.'+lastVideo.ext); });
 
 // ---------- 图层按钮 ----------
 ['layerRecord','layerDetail','layerNav'].forEach(id=>{ const el=document.getElementById(id); if(el) el.addEventListener('click',toggleBasemap); });
@@ -770,6 +931,7 @@ function summaryText(o){
   return parts.join(' ');
 }
 async function renderReport(){
+  populateCompare();
   const box=$('#reportBox'); const routes=await idbGetAll(DB.routes); const logs=await getWeightLogs();
   const height=parseFloat((me&&me.height))||0;
   const wNow=logs.length?logs[logs.length-1].weight:null, wFirst=logs.length?logs[0].weight:null;
@@ -814,7 +976,7 @@ function enhancePassword(){
 
 // ---------- 启动 ----------
 (async function init(){
-  await openDB(); await loadSettings(); try{ initMap(); }catch(e){ console.error('map init failed',e); } updateLayerBtns(); enhancePassword();
+  await openDB(); await loadSettings(); try{ initMap(); }catch(e){ console.error('map init failed',e); } updateLayerBtns(); enhancePassword(); loadCustomLogo(); initVoiceBar();
   if('serviceWorker' in navigator){ try{ navigator.serviceWorker.register('sw.js'); }catch(e){} }
   loadSession();
   if(token){
