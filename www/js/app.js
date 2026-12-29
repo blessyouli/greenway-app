@@ -111,7 +111,7 @@ function resumeSession(s){
   tick(); requestWakeLock();
 }
 document.addEventListener('visibilitychange',()=>{
-  if(document.visibilityState==='visible'){ if(rec){ requestWakeLock(); if(!nativeBG() && !rec.watchId){ rec.watchId=navigator.geolocation.watchPosition(onPos,onErr,{enableHighAccuracy:true,maximumAge:3000,timeout:20000}); } } }
+  if(document.visibilityState==='visible'){ if(rec){ requestWakeLock(); if(rec.watchId==null) startGeo(); } }
   else { saveRec(); }
 });
 function now(){return Date.now();}
@@ -132,15 +132,19 @@ function onErr(e){ $('#gpsStatus').textContent='定位失败：'+(e.message||'�
 // 原生后台定位（Capacitor 壳内）
 function nativeBG(){ try{ return window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.BackgroundGeolocation; }catch(e){ return null; } }
 function startGeo(){
-  const bg=nativeBG();
+  const geo = (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Geolocation) || null;
+  const bg = nativeBG();
+  // 后台插件（切到别的 App / 锁屏时继续记录）
   if(bg){
     window.backgroundGeolocationCallback=function(loc){ try{ const c=(loc&&loc.coords)?loc.coords:loc; if(c&&c.latitude!=null) handleCoords(c); }catch(e){} };
-    bg.register({ startGps:true, distanceFilter:10, notificationTitle:'臻慧徒步', notificationContent:'正在记录你的运动轨迹…' }).catch(()=>{});
-  } else {
-    rec.watchId=navigator.geolocation.watchPosition(onPos,onErr,{enableHighAccuracy:true,maximumAge:1000,timeout:15000});
+    try{ bg.register({ startGps:true, distanceFilter:5, notificationTitle:'臻慧徒步', notificationContent:'正在记录你的运动轨迹…' }).catch(()=>{}); }catch(e){}
   }
+  // 前台：先申请权限，再用浏览器定位（与网页一致，最稳）
+  const beginWatch=()=>{ if(rec && rec.watchId==null){ try{ rec.watchId=navigator.geolocation.watchPosition(onPos,onErr,{enableHighAccuracy:true,maximumAge:1000,timeout:15000}); }catch(e){} } };
+  if(geo && geo.requestPermissions){ geo.requestPermissions().then(beginWatch).catch(beginWatch); }
+  else { beginWatch(); }
 }
-function stopGeo(){ const bg=nativeBG(); if(bg){ try{ bg.unregister(); }catch(e){} } if(rec&&rec.watchId){ try{ navigator.geolocation.clearWatch(rec.watchId); }catch(e){} } }
+function stopGeo(){ const bg=nativeBG(); if(bg){ try{ bg.unregister(); }catch(e){} } if(rec&&rec.watchId){ try{ navigator.geolocation.clearWatch(rec.watchId); }catch(e){} rec.watchId=null; } }
 function onPos(p){ handleCoords(p.coords); }
 function handleCoords(c){
   if(!rec) return;
