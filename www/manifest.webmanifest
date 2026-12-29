@@ -1,0 +1,16 @@
+{
+  "name": "臻慧徒步 · 骑行记录",
+  "short_name": "臻慧徒步",
+  "description": "零成本徒步/骑行轨迹记录，拍照标志点，海拔与耗能，伙伴分享。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f4f1ec",
+  "theme_color": "#c0392b",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
