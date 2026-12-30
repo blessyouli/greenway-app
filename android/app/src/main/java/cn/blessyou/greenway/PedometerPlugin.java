@@ -93,7 +93,7 @@ public class PedometerPlugin extends Plugin implements SensorEventListener {
         if (granted) {
             ensureRegistered();
         }
-        resolveCall(call, ret);
+        call.resolve(ret);
     }
 
     @PluginMethod

@@ -11,8 +11,8 @@ public class MainActivity extends BridgeActivity {
         // 注册本地自定义插件：硬件计步
         try {
             if (this.bridge != null) {
-                this.bridge.getPluginManager().registerPlugin(new PedometerPlugin());
-                this.bridge.getPluginManager().registerPlugin(new GalleryPlugin());
+                this.bridge.registerPlugin(new PedometerPlugin());
+                this.bridge.registerPlugin(new GalleryPlugin());
             }
         } catch (Exception ignored) {
         }
