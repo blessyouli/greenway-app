@@ -16,7 +16,19 @@ body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;backgr
 #app{max-width:560px;margin:0 auto;padding:12px 12px 90px}
 .tabbar{position:fixed;bottom:0;left:0;right:0;z-index:20;display:flex;max-width:560px;margin:0 auto;
   background:var(--card);border-top:1px solid var(--line)}
-.tab{flex:1;border:0;background:none;padding:14px;font-size:15px;color:var(--muted)}
+.tab{flex:1;border:0;background:none;padding:11px 2px;font-size:12.5px;color:var(--muted);line-height:1.2}
+.step-hero{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;text-align:center;margin-bottom:12px}
+.step-total{font-size:44px;font-weight:800;color:var(--brand)}
+.step-total em{font-size:16px;font-weight:600;font-style:normal;margin-left:4px;color:var(--muted)}
+.step-sub{color:var(--muted);font-size:14px;margin-top:2px}
+.step-live{font-size:12px;color:var(--brand2);margin-top:8px}
+.step-quick{display:flex;gap:10px;margin-bottom:12px}
+.step-quick .sq{flex:1;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;text-align:center}
+.step-quick .sq .v{display:block;font-size:20px;font-weight:700}
+.step-quick .sq .l{font-size:11px;color:var(--muted)}
+.step-chart{width:100%;height:140px;display:block}
+.heat-canvas{width:100%;display:block}
+.step-report{white-space:pre-wrap;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px;font-size:13px;line-height:1.6;margin:8px 0 0;font-family:inherit}
 .tabbar a.tab{text-decoration:none;display:flex;align-items:center;justify-content:center}
 .tab.active{color:var(--brand);font-weight:700}
 

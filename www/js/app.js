@@ -25,18 +25,40 @@ function capPlugin(name){ try{ return window.Capacitor && window.Capacitor.Plugi
 function blobToBase64(blob){ return new Promise((res,rej)=>{ const r=new FileReader(); r.onloadend=()=>{ const d=String(r.result||''); res(d.indexOf(',')>=0?d.split(',')[1]:d); }; r.onerror=rej; r.readAsDataURL(blob); }); }
 // 保存或分享：原生用 Filesystem+Share，网页用下载链接
 async function saveOrShare(blob, filename){
+  filename = String(filename||'足迹').replace(/[\\/:*?"<>|]/g,'_');
   const FS=capPlugin('Filesystem'), SH=capPlugin('Share');
   if(FS && SH){
-    try{
-      const b64=await blobToBase64(blob);
-      const dir=(FS.Directory&&FS.Directory.Documents)||'DOCUMENTS';
-      const w=await FS.writeFile({ path:filename, data:b64, directory:dir });
-      const uri=w&&w.uri;
-      if(uri){ await SH.share({ title:'臻慧徒步', url:uri, dialogTitle:'保存或分享' }); toast('已生成，可在弹窗里保存/分享'); return true; }
-      toast('已保存到手机文件目录'); return true;
-    }catch(e){ toast('保存失败：'+(e.message||e)); return false; }
+    let b64;
+    try{ b64=await blobToBase64(blob); }catch(e){ toast('读取数据失败'); return false; }
+    const D=FS.Directory||{};
+    const dirs=[D.Documents||'DOCUMENTS', D.Data||'DATACACHE', D.Cache||'CACHE', D.Library||'LIBRARY'];
+    let uri=null;
+    for(const d of dirs){
+      if(!d) continue;
+      try{ const w=await FS.writeFile({ path:filename, data:b64, directory:d, recursive:true }); if(w&&w.uri){ uri=w.uri; break; } }
+      catch(e){ /* 试下一个目录 */ }
+    }
+    if(uri){
+      try{ await SH.share({ title:'臻慧徒步', url:uri, dialogTitle:'保存或分享' }); toast('已生成，可在弹窗里保存/分享'); }
+      catch(e){ toast('已保存到手机（分享已取消）'); }
+      return true;
+    }
+    toast('保存失败：手机目录不可写'); return false;
   }
   downloadBlob(blob, filename); return true;
+}
+function galleryPlugin(){ try{ return (window.Capacitor&&window.Capacitor.Plugins&&window.Capacitor.Plugins.Gallery)||null; }catch(e){ return null; } }
+async function saveToGallery(blob, filename, mime){
+  filename=String(filename||'足迹').replace(/[\\/:*?"<>|]/g,'_');
+  const G=galleryPlugin();
+  if(G){
+    try{ const b64=await blobToBase64(blob);
+      const r=await G.save({ base64:b64, mime:(mime||blob.type||'application/octet-stream'), name:filename });
+      if(r&&r.saved){ toast('已存到相册'); return true; }
+      toast('存相册失败，改用分享'); return await saveOrShare(blob, filename);
+    }catch(e){ toast('存相册失败：'+(e.message||e)); return false; }
+  }
+  downloadBlob(blob, filename); toast('已下载（浏览器无法直接存相册）'); return true;
 }
 // 自建确认框（Capacitor 禁用原生 confirm）
 let _cfCb=null;
@@ -55,13 +77,14 @@ const tLabel = t => (TYPE[t]||TYPE.hike).label;
 function calories(type, weightKg, hours){ return Math.round(((TYPE[type]||TYPE.hike).met)*weightKg*hours); }
 
 // ---------- 存储 (IndexedDB) ----------
-const DB={ name:'ecohealth', ver:1, routes:'routes', kv:'kv' };
+const DB={ name:'ecohealth', ver:2, routes:'routes', kv:'kv', steps:'steps' };
 let _db;
 function openDB(){ return new Promise((res,rej)=>{
   const req=indexedDB.open(DB.name,DB.ver);
   req.onupgradeneeded=e=>{ const d=e.target.result;
     if(!d.objectStoreNames.contains(DB.routes)) d.createObjectStore(DB.routes,{keyPath:'id'});
-    if(!d.objectStoreNames.contains(DB.kv)) d.createObjectStore(DB.kv); };
+    if(!d.objectStoreNames.contains(DB.kv)) d.createObjectStore(DB.kv);
+    if(!d.objectStoreNames.contains(DB.steps)) d.createObjectStore(DB.steps,{keyPath:'day'}); };
   req.onsuccess=()=>{_db=req.result;res(_db)}; req.onerror=()=>rej(req.error);
 });}
 function tx(store,mode){ return _db.transaction(store,mode).objectStore(store); }
@@ -71,7 +94,7 @@ function idbGet(store,key){ return new Promise((res,rej)=>{ const r=tx(store,'re
 function idbDel(store,key){ return new Promise((res,rej)=>{ const r=tx(store,'readwrite').delete(key); r.onsuccess=()=>res(); r.onerror=()=>rej(r.error); }); }
 
 // ---------- 设置 ----------
-let settings={ name:'', weight:60, sync:true, basemap:'street', voiceOn:false, voicePace:true, voiceKm:1, fitRemind:false };
+let settings={ name:'', weight:60, sync:true, basemap:'street', voiceOn:false, voicePace:true, voiceKm:1, fitRemind:false, stride:0.68, stepGoal:8000, stepsSync:true };
 async function loadSettings(){ const v=await idbGet(DB.kv,'settings'); if(v) settings=Object.assign(settings,v); }
 async function saveSettings(){ await idbPut(DB.kv,settings,'settings'); }
 
@@ -148,7 +171,7 @@ function elapsedSec(){ if(!rec) return 0; let t=(now()-rec.startedAt-rec.pausedA
 function startRecording(type){
   if(!navigator.geolocation){ toast('该浏览器不支持定位'); return; }
   rec={ type, mode:recMode, points:[], markers:[], startedAt:now(), pausedAccum:0, pausedAt:0,
-        distanceM:0, ascentM:0, descentM:0, lastAlt:null, lastPos:null, nextKm:1000, nextVoice:Math.max(0.1,(settings.voiceKm||1))*1000, watchId:null };
+        distanceM:0, ascentM:0, descentM:0, lastAlt:null, lastPos:null, nextKm:1000, nextVoice:Math.max(0.1,(settings.voiceKm||1))*1000, watchId:null, steps:0 };
   $('#ctrlIdle').hidden=true; $('#ctrlActive').hidden=false;
   $('#sDist').textContent='0.00'; $('#sPace').textContent='--'; $('#sTime').textContent='00:00'; $('#sAlt').textContent='--'; $('#sCal').textContent='0';
   if(liveLine){ try{ liveLine.setLatLngs([]); }catch(e){} } $('#markersMini').innerHTML='';
@@ -237,15 +260,21 @@ function stopRecording(){
   openSaveModal(route);
 }
 function buildRoute(){
-  const hrs=elapsedSec()/3600;
-  return {
+  const hrs=elapsedSec()/3600, steps=rec.steps||0;
+  const route={
     id:uid(), type:rec.type, mode:recMode, name:'', createdAt:rec.startedAt, updatedAt:now(),
     owner:(me&&me.nickname)||'', uid:(me&&me.uid)||'', weight:settings.weight||60,
     durationSec:Math.round(hrs*3600), distanceM:Math.round(rec.distanceM),
     ascentM:Math.round(rec.ascentM), descentM:Math.round(rec.descentM),
     calories:calories(rec.type,settings.weight||60,hrs),
-    points:rec.points, markers:rec.markers, synced:false
+    points:rec.points, markers:rec.markers, synced:false, steps:steps
   };
+  // 步幅/步频：仅步行类（徒步/跑步），距离与步数都有效时计算
+  if((rec.type==='hike'||rec.type==='run') && steps>10 && route.distanceM>50){
+    route.strideCm=Math.round(route.distanceM/steps*100);      // 厘米/步
+    route.cadenceSpm=Math.round(steps/(hrs*60||1));            // 步/分钟
+  }
+  return route;
 }
 
 // ---------- 标志点 ----------
@@ -425,7 +454,7 @@ function switchView(v){
   $$('.tab').forEach(t=>t.classList.toggle('active',t.dataset.view===v||(v==='detail'&&t.dataset.view==='library')));
   if(v==='record'){ setTimeout(()=>map&&map.invalidateSize(),80); }
 }
-$$('.tab').forEach(t=>t.addEventListener('click',(e)=>{ if(!t.dataset.view) return; e.preventDefault(); const v=t.dataset.view; switchView(v); if(v==='library')loadLibrary(libSource); if(v==='stats')renderStats(); if(v==='report')renderReport(); }));
+$$('.tab').forEach(t=>t.addEventListener('click',(e)=>{ if(!t.dataset.view) return; e.preventDefault(); const v=t.dataset.view; switchView(v); if(v==='library')loadLibrary(libSource); if(v==='stats')renderStats(); if(v==='report')renderReport(); if(v==='steps')renderSteps(); }));
 
 // ---------- 活动统计（周/月/年） ----------
 function fmtDurShort(sec){ sec=Math.round(sec||0); const h=Math.floor(sec/3600),m=Math.floor(sec%3600/60); return h?(h+'h'+m+'m'):(m+'m'); }
@@ -790,14 +819,18 @@ $('#btnSaveImg').addEventListener('click',()=>{
   if(!currentShare)return;
   $('#poster').toBlob(async b=>{ if(!b){toast('导出失败');return;} await saveOrShare(b,(currentShare.name||'足迹图')+'.png'); },'image/png');
 });
+$('#btnSaveImgGallery') && $('#btnSaveImgGallery').addEventListener('click',()=>{
+  if(!currentShare)return;
+  $('#poster').toBlob(async b=>{ if(!b){toast('导出失败');return;} await saveToGallery(b,(currentShare.name||'足迹图')+'.png','image/png'); },'image/png');
+});
 $('#btnMakeVideo').addEventListener('click',async()=>{
   if(!currentShare)return;
   const canvas=$('#poster');
   if(!canvas.captureStream || typeof MediaRecorder==='undefined'){ toast('该浏览器不支持录制，请用 Chrome'); return; }
-  const cands=['video/mp4;codecs=avc1.42E01E','video/mp4;codecs=avc1','video/mp4','video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'];
-  let mime=''; for(const c of cands){ if(MediaRecorder.isTypeSupported(c)){ mime=c; break; } }
+  const cands=['video/mp4;codecs=avc1.42E01E','video/mp4;codecs=avc1.4D0028','video/mp4;codecs=avc1.640029','video/mp4;codecs=avc1.64001F','video/mp4;codecs=avc1','video/mp4;codecs=h264','video/mp4;codecs=H264','video/mp4','video/x-m4v','video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'];
+  let mime=''; for(const c of cands){ try{ if(MediaRecorder.isTypeSupported(c)){ mime=c; break; } }catch(e){} }
   if(!mime){ toast('不支持视频录制'); return; }
-  const isMp4=mime.indexOf('mp4')>=0, ext=isMp4?'mp4':'webm';
+  const isMp4=mime.indexOf('mp4')>=0||mime.indexOf('m4v')>=0||mime.indexOf('avc')>=0||mime.indexOf('h264')>=0, ext=isMp4?'mp4':'webm';
   const btn=$('#btnMakeVideo'); btn.disabled=true; btn.textContent='生成中…';
   try{
     const stream=canvas.captureStream(30); const rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:4000000});
@@ -824,6 +857,7 @@ $('#btnMakeVideo').addEventListener('click',async()=>{
 let lastVideo=null;
 $('#btnVideoClose').addEventListener('click',()=>{ const v=$('#videoPlayer'); try{v.pause(); v.removeAttribute('src'); v.load();}catch(e){} if(lastVideo&&lastVideo.url){ try{URL.revokeObjectURL(lastVideo.url);}catch(e){} lastVideo.url=null; } $('#modalVideo').hidden=true; });
 $('#btnVideoSave').addEventListener('click',async()=>{ if(lastVideo) await saveOrShare(lastVideo.blob,((currentShare&&currentShare.name)||'足迹')+'.'+lastVideo.ext); });
+$('#btnVideoGallery') && $('#btnVideoGallery').addEventListener('click',async()=>{ if(!lastVideo)return; const mime=lastVideo.ext==='mp4'?'video/mp4':'video/webm'; await saveToGallery(lastVideo.blob, ((currentShare&&currentShare.name)||'足迹')+'.'+lastVideo.ext, mime); });
 
 // ---------- 图层按钮 ----------
 ['layerRecord','layerDetail','layerNav'].forEach(id=>{ const el=document.getElementById(id); if(el) el.addEventListener('click',toggleBasemap); });
@@ -975,8 +1009,284 @@ function enhancePassword(){
 }
 
 // ---------- 启动 ----------
+// ---------- 每日步数（自动采集，加速度计峰值法） ----------
+const STEP_GAP_MIN=2, BOUT_MIN_STEPS=1000, CADENCE_MIN=100;
+const SP2=x=>String(x).padStart(2,'0');
+function stepDayKey(ts){ const d=new Date(ts); return d.getFullYear()+'-'+SP2(d.getMonth()+1)+'-'+SP2(d.getDate()); }
+function stepStride(){ const s=parseFloat(settings.stride); return (s>=0.3&&s<=1.5)?s:0.68; }
+let ped={ enabled:false, avg:0, below:true, lastPeak:0 };
+let nativePed=null, hwLast=null, _pedTimer=null, _syncT=null, _lastSync=0, _lastSyncSteps=-1;
+let curDay=null, _flush=null, _lastReport='', _lastStride='', _lastPace='', _lastFat='', _lastLoad='', _lastWeb='';
+async function ensureToday(){ const day=stepDayKey(Date.now()); curDay=(await idbGet(DB.steps,day))||{day,buckets:{}}; return curDay; }
+function flushSoon(){ if(_flush)return; _flush=setTimeout(flushNow,1500); }
+function flushNow(){ clearTimeout(_flush); _flush=null; if(curDay){ try{ idbPut(DB.steps,curDay,curDay.day); }catch(e){} } }
+function onMotion(e){
+  const a=e.accelerationIncludingGravity||e.acceleration; if(!a||(a.x==null&&a.y==null&&a.z==null))return;
+  const mag=Math.sqrt((a.x||0)**2+(a.y||0)**2+(a.z||0)**2);
+  ped.avg = ped.avg ? ped.avg*0.9+mag*0.1 : mag;
+  const now=Date.now();
+  if(ped.below && mag>ped.avg+0.45){ if(now-ped.lastPeak>250){ ped.lastPeak=now; ped.below=false; registerStep(now); } }
+  else if(!ped.below && mag<ped.avg-0.25){ ped.below=true; }
+}
+function registerStep(ts){
+  if(rec){ rec.steps=(rec.steps||0)+1; }
+  const day=stepDayKey(ts); if(!curDay||curDay.day!==day){ flushNow(); curDay={day,buckets:{}}; }
+  const min=Math.floor(ts/60000); curDay.buckets[min]=(curDay.buckets[min]||0)+1;
+  updateTodayLive(); flushSoon(); syncTodaySoon();
+}
+function dayTotal(b){ let t=0; for(const k in b) t+=b[k]; return t; }
+function dayStepCount(rec){ if(!rec) return 0; const sum=dayTotal(rec.buckets||{}); return (rec.total!=null && rec.total>0)? Math.max(rec.total,sum) : sum; }
+function dayBouts(b){ const mins=Object.keys(b).map(Number).sort((x,y)=>x-y); const out=[]; let cur=null;
+  for(const m of mins){ if(cur && (m-cur.endMin)<=STEP_GAP_MIN){ cur.endMin=m; cur.steps+=b[m]; } else { if(cur)out.push(cur); cur={startMin:m,endMin:m,steps:b[m]}; } }
+  if(cur)out.push(cur); return out.filter(x=>x.steps>=BOUT_MIN_STEPS); }
+function dayCadence(b){ let mins=0,steps=0; for(const k in b){ if(b[k]>CADENCE_MIN){ mins++; steps+=b[k]; } } return {mins,steps}; }
+function hhmm(min){ const d=new Date(min*60000); return SP2(d.getHours())+':'+SP2(d.getMinutes()); }
+function setStepLive(txt){ const el=$('#stepLive'); if(el)el.textContent=txt; }
+function updateTodayLive(){ if(!$('#stepToday')||!curDay)return; const b=curDay.buckets, t=dayStepCount(curDay), cad=dayCadence(b);
+  $('#stepToday').textContent=t.toLocaleString(); $('#stepDist').textContent=(t*stepStride()/1000).toFixed(2);
+  $('#stepBouts').textContent=dayBouts(b).length; $('#stepCadMin').textContent=cad.mins; $('#stepCadSteps').textContent=cad.steps;
+  const it=intensityOf(b); setTxt('#intLight',it.l); setTxt('#intMod',it.m); setTxt('#intVig',it.v); }
+function startPedometer(){
+  if(ped.enabled)return;
+  const P=pedPlugin();
+  if(P){ nativePed=P; setStepLive('● 正在启用硬件计步…');
+    const after=granted=>{ if(!granted){ setStepLive('⚠ 未授予计步权限（设置里开启“身体活动”）'); return; }
+      try{ P.start && P.start().catch(()=>{}); }catch(e){}
+      try{ P.addListener && P.addListener('step', ev=>{ if(ev&&ev.steps!=null) applyHwSteps(ev.steps); }); }catch(e){}
+      hwPoll(); _pedTimer=setInterval(hwPoll,5000); ped.enabled=true; setStepLive('● 硬件计步采集中（锁屏/后台亦累计）');
+    };
+    if(P.requestPermission){ try{ P.requestPermission().then(r=>after(!r||r.granted!==false)).catch(()=>after(true)); }catch(e){ after(true); } }
+    else after(true);
+    return;
+  }
+  // 回退：网页加速度计
+  if(typeof DeviceMotionEvent==='undefined'){ setStepLive('⚠ 本机不支持运动传感器'); return; }
+  const go=()=>{ window.addEventListener('devicemotion',onMotion); ped.enabled=true; setStepLive('● 自动采集中（保持应用打开）'); };
+  if(typeof DeviceMotionEvent.requestPermission==='function'){ try{ DeviceMotionEvent.requestPermission().then(s=>{ if(s==='granted')go(); else setStepLive('⚠ 未授予运动权限'); }).catch(()=>setStepLive('⚠ 运动权限被拒绝')); }catch(e){ setStepLive('⚠ 权限请求失败'); } }
+  else go();
+}
+function pedPlugin(){ try{ return (window.Capacitor&&window.Capacitor.Plugins&&window.Capacitor.Plugins.Pedometer)||null; }catch(e){ return null; } }
+function ensureCurTodayBucket(){ const day=stepDayKey(Date.now()); if(!curDay||curDay.day!==day){ flushNow(); curDay={day,buckets:{}}; } }
+function applyHwSteps(steps){ if(!curDay) return; if(steps==null) steps=0;
+  const d=(hwLast==null)?0:Math.max(0,steps-hwLast); hwLast=steps;
+  curDay.total=Math.max(curDay.total||0, steps);
+  if(d>0){ const min=Math.floor(Date.now()/60000); curDay.buckets[min]=(curDay.buckets[min]||0)+d; }
+  updateTodayLive(); flushSoon(); syncTodaySoon(); }
+function hwPoll(){ if(!nativePed) return; try{ nativePed.getToday().then(r=>{ if(!r) return;
+  const day=r.day||stepDayKey(Date.now());
+  if(r.prevDay && r.prevSteps>0){ persistPrevDay(r.prevDay, r.prevSteps); }
+  if(!curDay || curDay.day!==day){ flushNow(); idbGet(DB.steps,day).then(ex=>{ curDay=(ex&&ex.day===day)?ex:{day,buckets:{}}; hwLast=null; applyHwSteps(r.steps); }).catch(()=>{ curDay={day,buckets:{}}; hwLast=null; applyHwSteps(r.steps); }); }
+  else applyHwSteps(r.steps);
+}).catch(()=>{}); }catch(e){} }
+async function persistPrevDay(day,steps){ try{ const ex=await idbGet(DB.steps,day); const rec=(ex&&ex.day===day)?ex:{day,buckets:{}}; rec.total=Math.max(rec.total||0,steps); await idbPut(DB.steps,rec,day); syncDayToServer(rec); }catch(e){} }
+function syncTodaySoon(){ if(!settings.stepsSync||!me||!token)return; if(_syncT)return; _syncT=setTimeout(()=>{ _syncT=null; syncDayToServer(curDay); }, 6000); }
+async function syncDayToServer(rec){ if(!rec||!settings.stepsSync||!me||!token) return;
+  const steps=dayStepCount(rec); if(steps<=0) return; const now=Date.now();
+  if(rec===curDay && steps===_lastSyncSteps && now-_lastSync<120000) return;
+  const b=rec.buckets||{}, outs=dayBouts(b), cad=dayCadence(b);
+  _lastSync=now; _lastSyncSteps=steps;
+  try{ await apiPost('steps',{ day:rec.day, steps:steps, distM:Math.round(steps*stepStride()), bouts:outs.length, cadMin:cad.mins, weight:parseFloat((me&&me.weight)||settings.weight||0)||0 }); }catch(e){} }
+async function lastNDays(n){ const out=[]; const now=Date.now();
+  for(let i=n-1;i>=0;i--){ const ts=now-i*86400000, day=stepDayKey(ts);
+    const rec=(curDay&&day===curDay.day)?curDay:(await idbGet(DB.steps,day)); const d=new Date(ts);
+    out.push({day,steps:dayStepCount(rec),wd:['日','一','二','三','四','五','六'][d.getDay()]}); } return out; }
+async function drawStepChart(){ const cv=$('#stepChart'); if(!cv)return; const days=await lastNDays(7);
+  const cw=cv.clientWidth||320; cv.width=cw*2; cv.height=280; const ctx=cv.getContext('2d'); ctx.setTransform(2,0,0,2,0,0); const W=cw,H=140;
+  ctx.clearRect(0,0,W,H); const pad=10, vals=days.map(d=>d.steps), max=Math.max(2000,...vals), bw=(W-pad*2)/7;
+  ctx.font='10px sans-serif'; ctx.textAlign='center';
+  vals.forEach((v,i)=>{ const bh=(H-26)*(v/max), x=pad+i*bw+bw*0.2, w=bw*0.6, y=H-16-bh;
+    ctx.fillStyle=v?'#2e7d32':'#d7dee0'; ctx.fillRect(x,y,w,bh);
+    ctx.fillStyle='#5a6b6f'; ctx.fillText(days[i].wd, x+w/2, H-4); if(v) ctx.fillText(v>=1000?(v/1000).toFixed(1)+'k':v, x+w/2, y-2); }); }
+function sod(ts){ const d=new Date(ts); d.setHours(0,0,0,0); return d.getTime(); }
+async function rangeRecs(startTs,endTs){ const all=await idbGetAll(DB.steps);
+  if(curDay && new Date(curDay.day+'T00:00:00').getTime()>=startTs && !all.some(r=>r.day===curDay.day)) all.push(curDay);
+  const out=[]; for(const r of all){ const t=new Date(r.day+'T00:00:00').getTime(); if(t>=startTs&&t<=endTs){ const s=dayStepCount(r); if(s>0)out.push({day:r.day,steps:s,buckets:r.buckets}); } }
+  out.sort((a,b)=>a.day<b.day?-1:1); return out; }
+async function reportRange(label,startTs){ const endTs=Date.now(), recs=await rangeRecs(startTs,endTs);
+  const total=recs.reduce((a,x)=>a+x.steps,0), active=recs.length, avg=active?Math.round(total/active):0; let mx={steps:0,day:'-'};
+  recs.forEach(x=>{ if(x.steps>mx.steps)mx=x; }); const goal=settings.stepGoal||8000, hit=recs.filter(x=>x.steps>=goal).length;
+  const lines=['【'+label+'步数分析】','区间：'+new Date(startTs).toLocaleDateString('zh-CN')+' ~ '+new Date(endTs).toLocaleDateString('zh-CN'),'',
+    '累计步数：'+total.toLocaleString()+' 步','累计距离：约 '+(total*stepStride()/1000).toFixed(2)+' km','活跃天数：'+active+' 天',
+    '日均步数：'+avg.toLocaleString()+' 步','单日最高：'+mx.day+'（'+mx.steps.toLocaleString()+' 步）','达标（≥'+goal+'步）：'+hit+' 天'];
+  return {text:lines.join('\n'),recs}; }
+function monthSummary(recs){ const m={}; recs.forEach(x=>{ const k=x.day.slice(0,7); m[k]=(m[k]||0)+x.steps; });
+  return Object.keys(m).sort().map(k=>k+'：'+m[k].toLocaleString()+' 步').join('\n'); }
+// ---------- 步幅趋势（基于锻炼记录：距离/步数） ----------
+function dateOf(r){ return new Date(r.createdAt).toLocaleDateString('zh-CN',{month:'2-digit',day:'2-digit'}); }
+async function strideList(){ const rs=await idbGetAll(DB.routes); return rs.filter(r=>r.strideCm>=30&&r.strideCm<=160&&r.createdAt).sort((a,b)=>a.createdAt-b.createdAt); }
+async function strideSessions(days){ const from=Date.now()-days*86400000; return (await strideList()).filter(r=>r.createdAt>=from); }
+async function stridePrev(days){ const from=Date.now()-2*days*86400000, to=Date.now()-days*86400000; return (await strideList()).filter(r=>r.createdAt>=from&&r.createdAt<to); }
+function avgCm(a){ return a.length? Math.round(a.reduce((s,r)=>s+r.strideCm,0)/a.length):0; }
+async function strideReport(label,days){ const s=await strideSessions(days), p=await stridePrev(days);
+  const avg=avgCm(s), pavg=avgCm(p), delta=pavg?avg-pavg:0, pct=pavg?Math.round((avg-pavg)/pavg*100):0;
+  let mx=null,mn=null; s.forEach(r=>{ if(!mx||r.strideCm>mx.strideCm)mx=r; if(!mn||r.strideCm<mn.strideCm)mn=r; });
+  const cad=s.length?Math.round(s.reduce((a,r)=>a+(r.cadenceSpm||0),0)/s.length):0;
+  const L=['【'+label+'步幅分析】','区间：近 '+days+' 天 · 有效锻炼 '+s.length+' 次','',
+    '平均步幅：'+(avg?avg+' cm':'暂无数据'),'平均步频：'+(cad?cad+' 步/分':'--')];
+  if(pavg) L.push('上一周期平均：'+pavg+' cm','环比变化：'+(delta>=0?'+':'')+delta+' cm（'+(delta>=0?'+':'')+pct+'%） '+(delta>1?'↗ 步幅提升':delta<-1?'↘ 步幅下降':'→ 基本持平'));
+  if(mx) L.push('最大步幅：'+mx.strideCm+' cm（'+dateOf(mx)+'）'); if(mn) L.push('最小步幅：'+mn.strideCm+' cm（'+dateOf(mn)+'）');
+  if(s.length>=2 && avg){ const latest=s[s.length-1].strideCm;
+    if(latest<avg-3) L.push('⚠ 最近一次步幅 '+latest+'cm 低于均值 '+avg+'cm（约 '+(avg-latest)+'cm），注意疲劳/状态下滑');
+    else if(latest>avg+3) L.push('✓ 最近一次步幅 '+latest+'cm 高于均值，状态良好');
+    else L.push('→ 最近一次步幅与均值接近，稳定'); }
+  if(s.length){ L.push('','逐次记录（最近 14 次）：'); s.slice(-14).forEach(r=>L.push('  '+dateOf(r)+'  '+tIcon(r.type)+' 步幅'+r.strideCm+'cm · 步频'+(r.cadenceSpm||'-')+' · '+fmtDist(r.distanceM)+'km')); }
+  else L.push('','提示：需先记录几次「徒步/跑步」（含距离与步数）才能分析步幅。');
+  return L.join('\n');
+}
+async function updateStrideHead(){ const s=await strideSessions(90); $('#strideAvg').textContent=(avgCm(s)||'--'); $('#strideSess').textContent=s.length;
+  // 若有实测步幅，用它作为距离换算默认（仅当用户未手动设过）
+  if(s.length && !settings.strideManual){ const a=avgCm(s); if(a>=30&&a<=160){ settings.stride=a/100; saveSettings(); } } }
+async function drawStrideChart(){ const cv=$('#strideChart'); if(!cv)return; const s=(await strideSessions(120)).slice(-14);
+  const cw=cv.clientWidth||320; cv.width=cw*2; cv.height=240; const ctx=cv.getContext('2d'); ctx.setTransform(2,0,0,2,0,0); const W=cw,H=120;
+  ctx.clearRect(0,0,W,H); const pad=10;
+  if(s.length<1){ ctx.fillStyle='#98a2a6'; ctx.font='12px sans-serif'; ctx.textAlign='center'; ctx.fillText('暂无步幅数据（先记录徒步/跑步）',W/2,H/2); return; }
+  const vals=s.map(r=>r.strideCm), lo=Math.min(...vals)-5, hi=Math.max(...vals)+5, rng=(hi-lo)||1, step=(W-pad*2)/Math.max(1,s.length-1);
+  ctx.strokeStyle='#2e7d32'; ctx.lineWidth=2; ctx.beginPath();
+  s.forEach((r,i)=>{ const x=pad+i*step, y=H-18-((r.strideCm-lo)/rng)*(H-30); if(i===0)ctx.moveTo(x,y); else ctx.lineTo(x,y); }); ctx.stroke();
+  s.forEach((r,i)=>{ const x=pad+i*step, y=H-18-((r.strideCm-lo)/rng)*(H-30); ctx.fillStyle='#2e7d32'; ctx.beginPath(); ctx.arc(x,y,2.5,0,7); ctx.fill();
+    ctx.fillStyle='#5a6b6f'; ctx.font='9px sans-serif'; ctx.textAlign='center'; ctx.fillText(r.strideCm, x, y-5); if(i%2===0)ctx.fillText(dateOf(r),x,H-4); });
+}
+
+// ---------- 更多分析：强度分级 / 达标 / 热图 / 配速趋势 / 减脂 / 负荷恢复 ----------
+function setTxt(s,v){ const el=$(s); if(el) el.textContent=v; }
+async function allStepDays(){ const all=await idbGetAll(DB.steps); if(curDay && !all.some(r=>r.day===curDay.day)) all.push(curDay); return all; }
+async function lastDaysRecs(days){ const from=Date.now()-days*86400000; return (await allStepDays()).filter(r=>new Date(r.day+'T00:00:00').getTime()>=from); }
+async function rangeSteps(days){ return (await lastDaysRecs(days)).reduce((a,r)=>a+dayTotal(r.buckets),0); }
+function intensityOf(b){ let l=0,m=0,v=0; for(const k in b){ const c=b[k]||0; if(c<=0)continue; if(c>=100)v++; else if(c>=60)m++; else l++; } return {l,m,v}; }
+function intensityRange(recs){ const t={l:0,m:0,v:0}; recs.forEach(r=>{ const x=intensityOf(r.buckets); t.l+=x.l;t.m+=x.m;t.v+=x.v; }); return t; }
+async function heatData(days){ const grid=[...Array(7)].map(()=>Array(24).fill(0)); const from=Date.now()-days*86400000;
+  for(const r of await allStepDays()){ for(const k in r.buckets){ const t=Number(k)*60000; if(t<from)continue; const d=new Date(t); grid[d.getDay()][d.getHours()]+=r.buckets[k]; } } return grid; }
+async function drawHeat(){ const cv=$('#heatCanvas'); if(!cv)return; const g=await heatData(90);
+  const cw=cv.clientWidth||320; const cell=Math.max(7,Math.floor((cw-26)/24)); const top=12,left=16; const H=top+cell*7+6;
+  cv.width=Math.round(cw*2); cv.height=Math.round(H*2); const ctx=cv.getContext('2d'); ctx.setTransform(2,0,0,2,0,0); ctx.clearRect(0,0,cw,H);
+  let max=1; g.forEach(row=>row.forEach(v=>{ if(v>max)max=v; }));
+  const wd=['日','一','二','三','四','五','六']; ctx.font='9px sans-serif';
+  for(let h=0;h<24;h+=3){ ctx.fillStyle='#8a979c'; ctx.textAlign='center'; ctx.fillText(h, left+h*cell+cell/2, top-3); }
+  for(let d0=0;d0<7;d0++){ ctx.fillStyle='#8a979c'; ctx.textAlign='left'; ctx.fillText(wd[d0],1,top+d0*cell+cell-2);
+    for(let h=0;h<24;h++){ const v=g[d0][h]; ctx.fillStyle=v?('rgba(46,125,50,'+(0.18+0.82*(v/max)).toFixed(2)+')'):'#eef1f0'; ctx.fillRect(left+h*cell,top+d0*cell,cell-1,cell-1); } } }
+async function dayMap(){ const all=await allStepDays(); const m={}; all.forEach(r=>m[r.day]=dayStepCount(r)); return m; }
+async function stepStreak(){ const m=await dayMap(); const goal=settings.stepGoal||8000; const keyOf=dd=>dd.getFullYear()+'-'+SP2(dd.getMonth()+1)+'-'+SP2(dd.getDate());
+  let p=new Date(); if((m[keyOf(p)]||0)<goal) p=new Date(p.getTime()-86400000);
+  let cur=0; for(;;){ if((m[keyOf(p)]||0)>=goal){ cur++; p=new Date(p.getTime()-86400000); } else break; }
+  const hit=Object.keys(m).filter(k=>m[k]>=goal).sort(); let longest=0,run=0,prev=null;
+  hit.forEach(k=>{ const t=new Date(k+'T00:00:00').getTime(); run=(prev&&t-prev===86400000)?run+1:1; if(run>longest)longest=run; prev=t; }); return {cur,longest}; }
+async function stepRate(days){ const m=await dayMap(); const goal=settings.stepGoal||8000; let hit=0,act=0;
+  for(let i=0;i<days;i++){ const s=m[stepDayKey(Date.now()-i*86400000)]||0; if(s>0)act++; if(s>=goal)hit++; } return {hit,act,days}; }
+function mmss(s){ const m=Math.floor(s/60),ss=Math.round(s%60); return m+"'"+SP2(ss)+'"'; }
+async function paceRoutes(){ return (await idbGetAll(DB.routes)).filter(r=>(r.type==='hike'||r.type==='run')&&paceOf(r)&&r.createdAt).sort((a,b)=>a.createdAt-b.createdAt); }
+async function drawPaceTrend(){ const cv=$('#paceCanvas'); if(!cv)return; const s=(await paceRoutes()).slice(-14);
+  const cw=cv.clientWidth||320; cv.width=cw*2; cv.height=240; const ctx=cv.getContext('2d'); ctx.setTransform(2,0,0,2,0,0); const W=cw,H=120; ctx.clearRect(0,0,W,H);
+  if(s.length<2){ ctx.fillStyle='#98a2a6'; ctx.font='12px sans-serif'; ctx.textAlign='center'; ctx.fillText('暂无配速数据（先记录徒步/跑步）',W/2,H/2); return; }
+  const ps=s.map(r=>paceOf(r)/60); const lo=Math.min(...ps),hi=Math.max(...ps),rng=(hi-lo)||1,step=(W-20)/Math.max(1,s.length-1);
+  ctx.strokeStyle='#e67e22'; ctx.lineWidth=2; ctx.beginPath();
+  s.forEach((r,i)=>{ const x=10+i*step, y=20+((hi-ps[i])/rng)*(H-42); if(!i)ctx.moveTo(x,y);else ctx.lineTo(x,y); }); ctx.stroke();
+  s.forEach((r,i)=>{ const x=10+i*step, y=20+((hi-ps[i])/rng)*(H-42); ctx.fillStyle='#e67e22'; ctx.beginPath(); ctx.arc(x,y,2.5,0,7); ctx.fill();
+    ctx.fillStyle='#5a6b6f'; ctx.font='9px sans-serif'; ctx.textAlign='center'; ctx.fillText(ps[i].toFixed(1),x,y-5); if(i%2===0)ctx.fillText(dateOf(r),x,H-4); }); }
+async function paceReport(label,days){ const from=Date.now()-days*86400000; const rs=(await paceRoutes()).filter(r=>r.createdAt>=from);
+  if(!rs.length) return ['【'+label+'配速分析】','近 '+days+' 天暂无徒步/跑步记录。'].join('\n');
+  const ps=rs.map(r=>paceOf(r)); const avg=ps.reduce((a,b)=>a+b,0)/ps.length, best=Math.min(...ps), worst=Math.max(...ps);
+  const prev=(await paceRoutes()).filter(r=>r.createdAt>=from-days*86400000&&r.createdAt<from); const pavg=prev.length?prev.reduce((a,r)=>a+paceOf(r),0)/prev.length:0;
+  const L=['【'+label+'配速分析】','区间：近 '+days+' 天 · 锻炼 '+rs.length+' 次','','平均配速：'+mmss(avg)+' /km','最佳：'+mmss(best)+'　最慢：'+mmss(worst)];
+  if(pavg) L.push('上一周期平均：'+mmss(pavg)+'（'+(avg<pavg?'↗ 提速 '+mmss(pavg-avg):(avg>pavg?'↘ 放慢 '+mmss(avg-pavg):'→ 持平'))+'）');
+  L.push('','逐次（最近 14 次）：'); rs.slice(-14).forEach(r=>L.push('  '+dateOf(r)+'  '+tIcon(r.type)+' '+mmss(paceOf(r))+'/km · '+fmtDist(r.distanceM)+'km'));
+  return L.join('\n'); }
+async function fatLossReport(){ const logs=await getWeightLogs(); const height=parseFloat(me&&me.height)||0;
+  const now=Date.now(); const wNow=logs.length?logs[logs.length-1].weight:null; const wPrev=weightAt(logs, now-28*86400000);
+  const steps7=await rangeSteps(7), steps28=await rangeSteps(28);
+  const L=['【减脂联合分析】','近7天步数：'+steps7.toLocaleString()+'　近28天步数：'+steps28.toLocaleString(),'近28天日均步数：'+Math.round(steps28/28).toLocaleString()];
+  if(wNow){ const bmi=height?bmiOf(wNow,height):null; L.push('当前体重：'+wNow+' kg'+(bmi?(' · BMI '+bmi.toFixed(1)+'（'+bmiCat(bmi)+'）'):'')); }
+  if(wNow&&wPrev){ const dw=wNow-wPrev; L.push('近4周体重：'+(dw>0?'+':'')+dw.toFixed(1)+' kg（'+(dw<-0.3?'↘ 下降':dw>0.3?'↗ 上升':'→ 基本持平')+'）'); }
+  else L.push('体重趋势：数据不足，请在「报告-记录体重」坚持每天称重');
+  const estCal=(steps28*stepStride()/1000)*0.7*(wNow||settings.weight||60);
+  L.push('近4周步行额外消耗（估）：约 '+Math.round(estCal).toLocaleString()+' 千卡 ≈ '+(estCal/7700).toFixed(2)+' kg 脂肪');
+  return L.join('\n'); }
+async function loadReport(){ const rs=await idbGetAll(DB.routes); const D=86400000, now=Date.now();
+  const w7=rs.filter(r=>r.createdAt>=now-7*D), wprev=rs.filter(r=>r.createdAt>=now-14*D&&r.createdAt<now-7*D);
+  const climb7=w7.reduce((a,r)=>a+(r.ascentM||0),0), dist7=w7.reduce((a,r)=>a+(r.distanceM||0),0), cal7=w7.reduce((a,r)=>a+(r.calories||0),0), prevCal=wprev.reduce((a,r)=>a+(r.calories||0),0);
+  const steps7=await rangeSteps(7), inten=intensityRange(await lastDaysRecs(7)), rec2=intensityRange(await lastDaysRecs(2));
+  let advice; if(steps7>=45000||dist7>=20000) advice=(rec2.v>=20?'本周训练量偏高，安排1天休息、拉伸与充足睡眠。':'近两天活跃度较低，适合安排轻松恢复或休息。');
+  else if(steps7>=25000) advice='训练量适中，保持节奏，可隔天一次中等强度锻炼。';
+  else advice='本周活动量偏低，建议每周≥3 次步行/跑步，循序渐进。';
+  return ['【训练负荷与恢复】','近7天锻炼：'+w7.length+' 次','总里程：'+fmtDist(dist7)+' km　总爬升：'+Math.round(climb7)+' m','本周消耗（记录）：约 '+cal7+' 千卡'+(prevCal?('　较上周：'+((cal7-prevCal)>=0?'+':'')+(cal7-prevCal)+' 千卡'):''),
+    '近7天步数：'+steps7.toLocaleString()+' 步','强度时长：轻度 '+inten.l+' 分　中度 '+inten.m+' 分　高强度 '+inten.v+' 分','','恢复建议：'+advice].join('\n'); }
+
+// ---------- 网站步数汇总（服务器） ----------
+async function serverSteps(scope){ try{ const r=await fetch(API+'?action=stepslist&scope='+encodeURIComponent(scope)+'&days=365',{cache:'no-store',headers:{'X-Token':token}}); if(!r.ok) throw 0; return await r.json(); }catch(e){ return {ok:false,error:'网络错误/未登录'}; } }
+function serverSummaryReport(scope,res){ if(!res||!res.ok) return '加载失败：'+((res&&res.error)||'请登录后再试');
+  const goal=settings.stepGoal||8000;
+  if(scope==='mine'){ const d=res.data||[]; const total=d.reduce((a,x)=>a+(x.steps||0),0), avg=d.length?Math.round(total/d.length):0; const mx=d.reduce((m,x)=>(!m||(x.steps||0)>m.steps)?x:m,null); const hit=d.filter(x=>(x.steps||0)>=goal).length;
+    return ['【网站步数汇总 · 我的】','同步天数：'+d.length,'累计步数：'+total.toLocaleString()+' 步','日均：'+avg.toLocaleString()+' 步','单日最高：'+(mx?(mx.day+' · '+mx.steps.toLocaleString()+' 步'):'--'),'达标(≥'+goal+')：'+hit+' 天','','近14天：','  '+(d.slice(-14).map(x=>x.day.slice(5)+':'+x.steps).join('  ')||'暂无')].join('\n'); }
+  const us=res.users||[]; const L=['【网站步数汇总 · 全部用户】','用户数：'+us.length,''];
+  us.forEach(u=>{ const d=u.data||[]; const total=d.reduce((a,x)=>a+(x.steps||0),0), avg=d.length?Math.round(total/d.length):0; L.push('· '+u.nickname+'：累计 '+total.toLocaleString()+' 步 · 日均 '+avg.toLocaleString()+' · 记录 '+d.length+' 天'); });
+  if(!us.length) L.push('服务器暂无步数汇总数据。'); return L.join('\n'); }
+async function renderWebSteps(scope){ const box=$('#webReport'); if(!box) return; if(!me||!token){ box.textContent='请先在「我的资料」登录，才能查看/同步网站汇总。'; return; } box.textContent='加载中…'; const res=await serverSteps(scope); _lastWeb=serverSummaryReport(scope,res); box.textContent=_lastWeb; }
+
+async function renderSteps(){ if(!curDay) await ensureToday(); updateTodayLive();
+  const si=$('#stepStride'); if(si) si.value=Math.round(stepStride()*100);
+  const gi=$('#stepGoal'); if(gi) gi.value=settings.stepGoal||8000;
+  const ss=$('#setStepsSync'); if(ss) ss.checked=!!settings.stepsSync;
+  drawStepChart(); updateStrideHead(); drawStrideChart(); drawHeat(); drawPaceTrend();
+  const st=await stepStreak(); setTxt('#stNow',st.cur); setTxt('#stBest',st.longest);
+  const rt=await stepRate(30); setTxt('#stRate',(rt.days?Math.round(rt.hit/rt.days*100):0)+'%');
+  // 打开页面自动生成一份分析报告（无需点按钮）
+  try{
+    const b=curDay.buckets, outs=dayBouts(b), cad=dayCadence(b), t=dayStepCount(curDay), it=intensityOf(b);
+    const s=['【今日步数分析】',curDay.day,'','总步数：'+t+' 步','步行距离：约 '+(t*stepStride()/1000).toFixed(2)+' km','持续≥'+BOUT_MIN_STEPS+'步的活动：'+outs.length+' 次'];
+    outs.forEach((o,i)=>s.push('  活动'+(i+1)+'：'+o.steps+' 步（'+hhmm(o.startMin)+'–'+hhmm(o.endMin)+'）'));
+    s.push('强度：轻度 '+it.l+' 分 · 中度 '+it.m+' 分 · 高强度 '+it.v+' 分');
+    s.push('步频>'+CADENCE_MIN+'：'+cad.mins+' 分钟，共 '+cad.steps+' 步');
+    _lastReport=s.join('\n'); setTxt('#stepReport',_lastReport);
+    _lastStride=await strideReport('本周',7); setTxt('#strideReport',_lastStride);
+    _lastPace=await paceReport('本周',7); setTxt('#paceReport',_lastPace);
+    _lastFat=await fatLossReport(); setTxt('#fatReport',_lastFat);
+    _lastLoad=await loadReport(); setTxt('#loadReport',_lastLoad);
+  }catch(e){}
+}
+function initStepsUI(){
+  const setRep=t=>{ _lastReport=t; const el=$('#stepReport'); if(el)el.textContent=t; };
+  $('#btnStepToday') && $('#btnStepToday').addEventListener('click',()=>{ if(!curDay)return; const b=curDay.buckets, outs=dayBouts(b), cad=dayCadence(b), t=dayStepCount(curDay);
+    const s=['【今日步数分析】',curDay.day,'','总步数：'+t+' 步','步行距离：约 '+(t*stepStride()/1000).toFixed(2)+' km','持续≥'+BOUT_MIN_STEPS+'步的活动：'+outs.length+' 次'];
+    outs.forEach((o,i)=>s.push('  活动'+(i+1)+'：'+o.steps+' 步（'+hhmm(o.startMin)+'–'+hhmm(o.endMin)+'）'));
+    s.push('步频>'+CADENCE_MIN+' 步/分：'+cad.mins+' 分钟，共 '+cad.steps+' 步'); setRep(s.join('\n')); });
+  $('#btnStepWeek') && $('#btnStepWeek').addEventListener('click',async()=>{ const r=await reportRange('本周',sod(Date.now()-6*86400000)); setRep(r.text+'\n\n每日明细：\n'+r.recs.map(x=>x.day+'：'+x.steps+' 步').join('\n')); });
+  $('#btnStepMonth') && $('#btnStepMonth').addEventListener('click',async()=>{ const d=new Date(); const r=await reportRange('本月',sod(new Date(d.getFullYear(),d.getMonth(),1).getTime())); setRep(r.text+'\n\n每日明细：\n'+r.recs.map(x=>x.day+'：'+x.steps+' 步').join('\n')); });
+  $('#btnStepYear') && $('#btnStepYear').addEventListener('click',async()=>{ const d=new Date(); const r=await reportRange('本年',sod(new Date(d.getFullYear(),0,1).getTime())); setRep(r.text+'\n\n月度汇总：\n'+monthSummary(r.recs)); });
+  $('#btnStepShare') && $('#btnStepShare').addEventListener('click',async()=>{ const txt=_lastReport||($('#stepReport')&&$('#stepReport').textContent)||'';
+    if(!txt.trim()){ toast('请先生成报告'); return; }
+    if(navigator.share){ try{ await navigator.share({title:'步数分析',text:txt}); return; }catch(e){} }
+    try{ await navigator.clipboard.writeText(txt); toast('报告已复制'); }catch(e){ toast('无法分享/复制'); } });
+  const si=$('#stepStride'); if(si) si.addEventListener('change',()=>{ settings.stride=(parseFloat(si.value)||68)/100; settings.strideManual=true; saveSettings(); renderSteps(); });
+  const gi=$('#stepGoal'); if(gi) gi.addEventListener('change',()=>{ settings.stepGoal=parseInt(gi.value)||8000; saveSettings(); });
+  const setStr=t=>{ _lastStride=t; const el=$('#strideReport'); if(el)el.textContent=t; };
+  $('#btnStrideWeek') && $('#btnStrideWeek').addEventListener('click',async()=>{ setStr(await strideReport('本周',7)); });
+  $('#btnStrideMonth') && $('#btnStrideMonth').addEventListener('click',async()=>{ setStr(await strideReport('本月',30)); });
+  $('#btnStrideYear') && $('#btnStrideYear').addEventListener('click',async()=>{ setStr(await strideReport('本年',365)); });
+  $('#btnStrideShare') && $('#btnStrideShare').addEventListener('click',async()=>{ const txt=_lastStride||($('#strideReport')&&$('#strideReport').textContent)||'';
+    if(!txt.trim()){ toast('请先生成步幅报告'); return; }
+    if(navigator.share){ try{ await navigator.share({title:'步幅分析',text:txt}); return; }catch(e){} }
+    try{ await navigator.clipboard.writeText(txt); toast('已复制'); }catch(e){ toast('无法分享/复制'); } });
+  const doShare=(get,elSel,title)=>async()=>{ const txt=(get&&get())||($(elSel)&&$(elSel).textContent)||''; if(!txt.trim()){ toast('请先生成报告'); return; }
+    if(navigator.share){ try{ await navigator.share({title,text:txt}); return; }catch(e){} }
+    try{ await navigator.clipboard.writeText(txt); toast('已复制'); }catch(e){ toast('无法分享/复制'); } };
+  const setP=t=>{ _lastPace=t; const e=$('#paceReport'); if(e)e.textContent=t; };
+  $('#btnPaceWeek') && $('#btnPaceWeek').addEventListener('click',async()=>{ setP(await paceReport('本周',7)); });
+  $('#btnPaceMonth') && $('#btnPaceMonth').addEventListener('click',async()=>{ setP(await paceReport('本月',30)); });
+  $('#btnPaceYear') && $('#btnPaceYear').addEventListener('click',async()=>{ setP(await paceReport('本年',365)); });
+  $('#btnFat') && $('#btnFat').addEventListener('click',async()=>{ _lastFat=await fatLossReport(); const e=$('#fatReport'); if(e)e.textContent=_lastFat; });
+  $('#btnFatShare') && $('#btnFatShare').addEventListener('click',doShare(()=>_lastFat,'#fatReport','减脂分析'));
+  $('#btnLoad') && $('#btnLoad').addEventListener('click',async()=>{ _lastLoad=await loadReport(); const e=$('#loadReport'); if(e)e.textContent=_lastLoad; });
+  $('#btnLoadShare') && $('#btnLoadShare').addEventListener('click',doShare(()=>_lastLoad,'#loadReport','训练负荷'));
+  $('#btnWebMine') && $('#btnWebMine').addEventListener('click',()=>renderWebSteps('mine'));
+  $('#btnWebAll') && $('#btnWebAll').addEventListener('click',()=>renderWebSteps('all'));
+  $('#btnWebShare') && $('#btnWebShare').addEventListener('click',doShare(()=>_lastWeb,'#webReport','网站步数汇总'));
+  const ss=$('#setStepsSync'); if(ss) ss.addEventListener('change',()=>{ settings.stepsSync=ss.checked; saveSettings(); if(ss.checked) syncTodaySoon(); });
+}
+
 (async function init(){
   await openDB(); await loadSettings(); try{ initMap(); }catch(e){ console.error('map init failed',e); } updateLayerBtns(); enhancePassword(); loadCustomLogo(); initVoiceBar();
+  try{ await ensureToday(); }catch(e){} initStepsUI(); startPedometer();
+  document.addEventListener('visibilitychange',()=>{ if(document.hidden){ flushNow(); syncDayToServer(curDay); } else { flushNow(); if(nativePed) hwPoll(); if(curDay) updateTodayLive(); if($('#view-steps')&&!$('#view-steps').hidden) renderSteps(); } });
+  window.addEventListener('pagehide',()=>{ flushNow(); syncDayToServer(curDay); });
   if('serviceWorker' in navigator){ try{ navigator.serviceWorker.register('sw.js'); }catch(e){} }
   loadSession();
   if(token){

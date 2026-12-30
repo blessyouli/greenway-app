@@ -72,6 +72,7 @@
     <button class="tab" data-view="library">🗺 线路</button>
     <button class="tab" data-view="stats">📊 统计</button>
     <button class="tab" data-view="report">📋 报告</button>
+    <button class="tab" data-view="steps">👟 步数</button>
     <a class="tab" href="https://blessyou.net.cn/Rights/ecohealth/index.php" target="_blank" rel="noopener">🌿 生态</a>
   </nav>
 
@@ -161,6 +162,121 @@
     <p class="hint">报告基于本机体重记录与运动记录生成。身高取自个人资料，用于计算 BMI。</p>
   </section>
 
+  <!-- 步数视图 -->
+  <section class="view" id="view-steps" hidden>
+    <h2 class="detail-title">👟 每日步数</h2>
+    <div class="step-hero">
+      <div class="step-total"><span id="stepToday">0</span><em>步</em></div>
+      <div class="step-sub">今日约 <b id="stepDist">0.00</b> km</div>
+      <div class="step-live" id="stepLive">● 自动采集中（保持应用打开）</div>
+    </div>
+    <div class="step-quick">
+      <div class="sq"><span class="v" id="stepBouts">0</span><span class="l">≥1000步活动</span></div>
+      <div class="sq"><span class="v" id="stepCadMin">0</span><span class="l">步频&gt;100(分钟)</span></div>
+      <div class="sq"><span class="v" id="stepCadSteps">0</span><span class="l">步频&gt;100(步)</span></div>
+    </div>
+    <div class="report-card">
+      <h4>近 7 天步数曲线</h4>
+      <canvas id="stepChart" class="step-chart"></canvas>
+    </div>
+    <div class="report-card">
+      <h4>分析报告</h4>
+      <div class="report-actions">
+        <button class="btn btn-photo" id="btnStepToday">今日</button>
+        <button class="btn btn-mark" id="btnStepWeek">本周</button>
+        <button class="btn btn-mark" id="btnStepMonth">本月</button>
+        <button class="btn btn-mark" id="btnStepYear">本年</button>
+        <button class="btn btn-mark" id="btnStepShare">分享</button>
+      </div>
+      <pre class="step-report" id="stepReport">点击上方按钮生成分析。</pre>
+    </div>
+    <div class="report-card">
+      <h4>步幅分析（来自锻炼记录）</h4>
+      <p class="hint" style="margin:0 0 8px">步幅=运动距离÷步数，来自你记录的徒步/跑步。步数越多、记录越密，趋势越准。</p>
+      <div class="step-quick">
+        <div class="sq"><span class="v" id="strideAvg">--</span><span class="l">近期平均(cm)</span></div>
+        <div class="sq"><span class="v" id="strideSess">0</span><span class="l">有效锻炼次数</span></div>
+      </div>
+      <canvas id="strideChart" class="step-chart"></canvas>
+      <div class="report-actions" style="margin-top:10px">
+        <button class="btn btn-mark" id="btnStrideWeek">周变化</button>
+        <button class="btn btn-mark" id="btnStrideMonth">月变化</button>
+        <button class="btn btn-mark" id="btnStrideYear">年变化</button>
+        <button class="btn btn-mark" id="btnStrideShare">分享</button>
+      </div>
+      <pre class="step-report" id="strideReport">点击按钮查看步幅趋势分析。</pre>
+    </div>
+
+    <div class="report-card">
+      <h4>强度分级（今日步频）</h4>
+      <div class="step-quick">
+        <div class="sq"><span class="v" id="intLight">0</span><span class="l">轻度 &lt;60分</span></div>
+        <div class="sq"><span class="v" id="intMod">0</span><span class="l">中度 60-99</span></div>
+        <div class="sq"><span class="v" id="intVig">0</span><span class="l">高强度 ≥100</span></div>
+      </div>
+    </div>
+    <div class="report-card">
+      <h4>目标达成</h4>
+      <div class="step-quick">
+        <div class="sq"><span class="v" id="stNow">0</span><span class="l">当前连续(天)</span></div>
+        <div class="sq"><span class="v" id="stBest">0</span><span class="l">最长连续</span></div>
+        <div class="sq"><span class="v" id="stRate">0%</span><span class="l">近30天达标率</span></div>
+      </div>
+    </div>
+    <div class="report-card">
+      <h4>活跃时段热图（近90天）</h4>
+      <canvas id="heatCanvas" class="heat-canvas"></canvas>
+      <p class="hint" style="margin:6px 0 0">行=星期，列=小时，颜色越深该时段步数越多。</p>
+    </div>
+    <div class="report-card">
+      <h4>配速趋势</h4>
+      <canvas id="paceCanvas" class="step-chart"></canvas>
+      <div class="report-actions" style="margin-top:10px">
+        <button class="btn btn-mark" id="btnPaceWeek">本周</button>
+        <button class="btn btn-mark" id="btnPaceMonth">本月</button>
+        <button class="btn btn-mark" id="btnPaceYear">本年</button>
+      </div>
+      <pre class="step-report" id="paceReport">查看锻炼记录的配速走势（越低越快）。</pre>
+    </div>
+    <div class="report-card">
+      <h4>减脂联合分析</h4>
+      <div class="report-actions">
+        <button class="btn btn-photo" id="btnFat">生成分析</button>
+        <button class="btn btn-mark" id="btnFatShare">分享</button>
+      </div>
+      <pre class="step-report" id="fatReport">结合步数与体重估算减脂进度。</pre>
+    </div>
+    <div class="report-card">
+      <h4>训练负荷与恢复</h4>
+      <div class="report-actions">
+        <button class="btn btn-photo" id="btnLoad">生成分析</button>
+        <button class="btn btn-mark" id="btnLoadShare">分享</button>
+      </div>
+      <pre class="step-report" id="loadReport">本周运动量、爬升与恢复建议。</pre>
+    </div>
+
+    <div class="report-card">
+      <h4>网站步数汇总</h4>
+      <p class="hint" style="margin:0 0 8px">来自各设备自动上传的每日步数汇总（需登录）。管理端可查看全部用户。</p>
+      <div class="report-actions">
+        <button class="btn btn-photo" id="btnWebMine">我的</button>
+        <button class="btn btn-mark" id="btnWebAll">全部用户</button>
+        <button class="btn btn-mark" id="btnWebShare">分享</button>
+      </div>
+      <pre class="step-report" id="webReport">登录后查看同步到服务器的步数汇总。</pre>
+    </div>
+
+    <div class="report-card">
+      <h4>设置</h4>
+      <label>步长（cm，用于换算距离）</label>
+      <input type="number" id="stepStride" min="30" max="150" step="1"/>
+      <label>每日步数目标</label>
+      <input type="number" id="stepGoal" min="1000" max="30000" step="500"/>
+      <label class="switch-row" style="margin-top:10px"><input type="checkbox" id="setStepsSync"/> 每日步数自动上传服务器</label>
+    </div>
+    <p class="hint">步数用手机运动传感器（加速度计）自动计数，应用需保持打开/前台运行。数据保存在本机。</p>
+  </section>
+
   <!-- 详情视图 -->
   <section class="view" id="view-detail" hidden>
     <button class="back-btn" id="btnBackDetail">‹ 返回</button>
@@ -200,6 +316,7 @@
     <div class="share-actions">
       <button class="btn btn-mark" id="btnAddPhoto">＋ 加照片</button>
       <button class="btn btn-photo" id="btnSaveImg">保存图片</button>
+      <button class="btn btn-photo" id="btnSaveImgGallery">🖼 存到相册</button>
       <button class="btn btn-stop" id="btnMakeVideo">生成短视频</button>
     </div>
     <p class="hint">保存图片后可直接分享；短视频为几秒的轨迹动画（webm）。也可用系统截图。点「加照片」可拍照或从相册选一张作为封面。</p>
@@ -261,6 +378,7 @@
       <video id="videoPlayer" controls playsinline style="width:100%;border-radius:10px;background:#000;max-height:60vh"></video>
       <div class="modal-btns">
         <button class="btn btn-mark" id="btnVideoClose">关闭</button>
+        <button class="btn btn-photo" id="btnVideoGallery">🖼 存到相册</button>
         <button class="btn btn-photo" id="btnVideoSave">保存 / 分享</button>
       </div>
       <p class="hint" id="videoHint"></p>

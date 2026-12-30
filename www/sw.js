@@ -1,5 +1,5 @@
 /* 臻慧徒步 service worker —— 应用外壳离线缓存 */
-const CACHE='ecohealth-v28';
+const CACHE='ecohealth-v36';
 const SHELL=[
   './','index.html','css/style.css','js/app.js','manifest.webmanifest',
   'vendor/leaflet/leaflet.js','vendor/leaflet/leaflet.css',
